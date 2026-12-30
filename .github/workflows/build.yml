@@ -19,7 +19,6 @@ jobs:
           sudo apt-get install -y -qq lz4 android-sdk-libsparse-utils p7zip-full unzip git python3-pip
           pip install -q gdown protobuf six bsdiff4
           git clone --depth 1 https://github.com/vm03/payload_dumper.git /tmp/payload_dumper
-          # Download lpunpack
           curl -sL "https://github.com/LonelyFool/lpunpack_and_lpmake/releases/download/v1.0/lpunpack" -o /tmp/lpunpack || true
           chmod +x /tmp/lpunpack || true
 
@@ -37,7 +36,7 @@ jobs:
           df -h
 
           echo "=== 3. EXTRACTING SUPER.IMG.LZ4 ==="
-          tar -xf "/tmp/$(basename "$AP_FILE")" super.img.lz4 -C /tmp/
+          tar -C /tmp/ -xf "/tmp/$(basename "$AP_FILE")" super.img.lz4
           rm -f "/tmp/$(basename "$AP_FILE")"
           lz4 -d /tmp/super.img.lz4 /tmp/super_sparse.img
           rm -f /tmp/super.img.lz4
