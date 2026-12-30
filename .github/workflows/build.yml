@@ -31,6 +31,10 @@ jobs:
 
           echo "=== SETTING UP PAYLOAD_DUMPER ==="
           git clone --depth 1 https://github.com/vm03/payload_dumper.git /tmp/payload_dumper
+          if [ -f /tmp/payload_dumper/requirements.txt ]; then
+            pip install -q -r /tmp/payload_dumper/requirements.txt || true
+          fi
+          pip install -q fsspec requests aiohttp tqdm bsdiff4 zstandard brotli lz4 protobuf six
           if [ -f /tmp/payload_dumper/update_metadata.proto ]; then
             protoc --python_out=/tmp/payload_dumper -I/tmp/payload_dumper /tmp/payload_dumper/update_metadata.proto
           fi
