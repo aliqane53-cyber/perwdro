@@ -42,7 +42,7 @@ jobs:
           echo "=== PAYLOAD_DUMPER VERIFIED OK ==="
 
           echo "=== PRE-CHECKING BETA 3.5 PAYLOAD OPS (548MB) ==="
-          gdown --fuzzy "https://drive.google.com/file/d/1r4YPy37Jazp6AhSGGs0fA5nzk6byQWlA/view?usp=drivesdk" -O /tmp/ota_b35.zip
+          gdown "https://drive.google.com/file/d/1r4YPy37Jazp6AhSGGs0fA5nzk6byQWlA/view?usp=drivesdk" -O /tmp/ota_b35.zip
           mkdir -p /tmp/b35_tmp
           unzip -j /tmp/ota_b35.zip '*payload.bin' -d /tmp/b35_tmp
           mv /tmp/b35_tmp/payload.bin /tmp/b35_payload.bin
@@ -123,7 +123,7 @@ jobs:
         run: |
           mkdir -p /tmp/work/old /tmp/work/b3 /tmp/work/b35
           echo "=== 1. DOWNLOADING BASE BZL3 (24.7GB) ==="
-          gdown --fuzzy "https://drive.google.com/file/d/12EqmqigLvyKHxPg2n6MP9OOalJ4Qz8-_/view?usp=drivesdk" -O /tmp/bzl3.zip
+          gdown "https://drive.google.com/file/d/12EqmqigLvyKHxPg2n6MP9OOalJ4Qz8-_/view?usp=drivesdk" -O /tmp/bzl3.zip
 
           echo "=== 2. EXTRACTING AP TAR ==="
           AP_FILE=$(unzip -Z1 /tmp/bzl3.zip | grep -E "(^|/)AP_.*\.tar\.md5$" | head -n 1)
@@ -156,7 +156,7 @@ jobs:
       - name: Apply Beta 3 Delta OTA (BZL3 -> ZZLC)
         run: |
           echo "=== DOWNLOADING BETA 3 OTA ==="
-          gdown --fuzzy "https://drive.google.com/file/d/1Zpcuc6jaUARnjvrl_l9usrIsSKw_UjlS/view?usp=drivesdk" -O /tmp/ota_b3.zip
+          gdown "https://drive.google.com/file/d/1Zpcuc6jaUARnjvrl_l9usrIsSKw_UjlS/view?usp=drivesdk" -O /tmp/ota_b3.zip
           mkdir -p /tmp/b3_tmp
           unzip -j /tmp/ota_b3.zip '*payload.bin' -d /tmp/b3_tmp
           mv /tmp/b3_tmp/payload.bin /tmp/b3_payload.bin
