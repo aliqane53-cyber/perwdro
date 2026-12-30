@@ -7,10 +7,10 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - name: Check Official Samsung Firmware (EUX)
+      - name: Check Samsung Version XML
         run: |
-          pip install -q git+https://github.com/nlscc/samloader.git
-          echo "=== CHECKING LATEST OFFICIAL EUX ==="
-          samloader -m SM-S948B -r EUX checkupdate || true
-          echo "=== CHECKING LATEST OFFICIAL INS ==="
-          samloader -m SM-S948B -r INS checkupdate || true
+          echo "=== EUX ==="
+          curl -sL -A "SAMSUNG-Android" "https://fota-cloud-dn.ospserver.net/firmware/EUX/SM-S948B/version.xml"
+          echo ""
+          echo "=== INS ==="
+          curl -sL -A "SAMSUNG-Android" "https://fota-cloud-dn.ospserver.net/firmware/INS/SM-S948B/version.xml"
