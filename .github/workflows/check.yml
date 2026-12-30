@@ -7,40 +7,15 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - name: Check Rodin Port Kit URL
-        env:
-          KIT_URL: 'https://github.com/aliqane53-cyber/perwdro/releases/download/v1.0-kit/rodin_port_kit.tar.gz'
+      - name: Test & Inspect Google Drive OTA
         run: |
-          echo "=== CHECK KIT ==="
-          curl -sIL "$KIT_URL" | grep -iE "^HTTP/|^content-length:" || true
-
-      - name: Test & Inspect Samsung OTA
-        env:
-          OTA_URL: 'http://fota-secure-dn.ospserver.net/firmware/EUX/SM-S948B/nspx/fcdd39af341d4c86aceeb3df9219a9a3.bin?px-time=6b24eeaa&px-hash=5ec6a62b62e8cb903a9e351e7d1464c4&px-wid=6091229-WSA261215082825&px-wctime=2026-12-15%2008:28:25&px-cc=EUX&px-mn=SM-S948B&px-aid=EUX&px-nb=zxkBmlUlhe9OuEcZtFyo8w==&px-rmtime=2026-12-15%2008:29:00'
-        run: |
-          echo "=== CHECK OTA HEADERS ==="
-          CODE=$(curl -sSL -o /dev/null -D /tmp/h.txt -w "%{http_code}" --range 0-0 \
-            -H "User-Agent: SAMSUNG-Android" \
-            -H "Accept-Encoding: identity" \
-            -H "Accept: */*" \
-            "$OTA_URL")
-          echo "HTTP_CODE=$CODE"
-          cat /tmp/h.txt
-
-          if [ "$CODE" = "200" ] || [ "$CODE" = "206" ]; then
-            echo "=== DOWNLOADING OTA ==="
-            curl -L --fail -o /tmp/ota.bin \
-              -H "User-Agent: SAMSUNG-Android" \
-              -H "Accept-Encoding: identity" \
-              -H "Accept: */*" \
-              "$OTA_URL"
-            ls -lh /tmp/ota.bin
-            file /tmp/ota.bin
-            echo "=== OTA CONTENTS ==="
-            unzip -l /tmp/ota.bin | head -n 60 || true
-            echo "=== OTA METADATA ==="
-            unzip -p /tmp/ota.bin META-INF/com/android/metadata 2>/dev/null || true
-            unzip -p /tmp/ota.bin payload_properties.txt 2>/dev/null || true
-          else
-            echo "OTA link failed or expired (HTTP $CODE)."
-          fi
+          pip install -q gdown
+          echo "=== DOWNLOADING FROM GDRIVE ==="
+          gdown --fuzzy "https://drive.google.com/file/d/1Dco7n4ZIaWpZlvQb2knOROOZPpYE09w0/view" -O /tmp/ota.zip
+          ls -lh /tmp/ota.zip
+          file /tmp/ota.zip
+          echo "=== OTA CONTENTS ==="
+          unzip -l /tmp/ota.zip | head -n 60 || true
+          echo "=== OTA METADATA ==="
+          unzip -p /tmp/ota.zip META-INF/com/android/metadata 2>/dev/null || true
+          unzip -p /tmp/ota.zip payload_properties.txt 2>/dev/null || true
