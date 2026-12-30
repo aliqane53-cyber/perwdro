@@ -7,15 +7,10 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - name: Test & Inspect Google Drive OTA
+      - name: Check Official Samsung Firmware (EUX)
         run: |
-          pip install -q gdown
-          echo "=== DOWNLOADING FROM GDRIVE ==="
-          gdown "1L8BNUHLMw3nFpbCzEgmcU3DV1BJB02eh" -O /tmp/ota.zip
-          ls -lh /tmp/ota.zip
-          file /tmp/ota.zip
-          echo "=== OTA CONTENTS ==="
-          unzip -l /tmp/ota.zip | head -n 60 || true
-          echo "=== OTA METADATA ==="
-          unzip -p /tmp/ota.zip META-INF/com/android/metadata 2>/dev/null || true
-          unzip -p /tmp/ota.zip payload_properties.txt 2>/dev/null || true
+          pip install -q git+https://github.com/nlscc/samloader.git
+          echo "=== CHECKING LATEST OFFICIAL EUX ==="
+          samloader -m SM-S948B -r EUX checkupdate || true
+          echo "=== CHECKING LATEST OFFICIAL INS ==="
+          samloader -m SM-S948B -r INS checkupdate || true
