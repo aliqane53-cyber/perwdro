@@ -13,11 +13,11 @@ jobs:
           sudo docker image prune --all --force || true
           df -h
 
-      - name: Install, Verify Tools & Pre-Check OTA (Before 24.7GB Download)
+      - name: Install Tools, Build Patcher & Self-Test BSDF2
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq lz4 android-sdk-libsparse-utils p7zip-full unzip git python3-pip g++ zlib1g-dev clang protobuf-compiler
-          pip install -q gdown protobuf six bsdiff4 zstandard brotli
+          sudo apt-get install -y -qq lz4 android-sdk-libsparse-utils unzip git python3-pip g++ zlib1g-dev clang
+          pip install -q gdown brotli zstandard numpy
 
           echo "=== BUILDING LPUNPACK ==="
           git clone --depth 1 https://github.com/LonelyFool/lpunpack_and_lpmake.git /tmp/lptools
@@ -29,27 +29,17 @@ jobs:
           chmod +x /tmp/lpunpack
           echo "=== LPUNPACK VERIFIED OK ==="
 
-          echo "=== SETTING UP PAYLOAD_DUMPER ==="
-          git clone --depth 1 https://github.com/vm03/payload_dumper.git /tmp/payload_dumper
-          if [ -f /tmp/payload_dumper/requirements.txt ]; then
-            pip install -q -r /tmp/payload_dumper/requirements.txt || true
-          fi
-          pip install -q fsspec requests aiohttp tqdm bsdiff4 zstandard brotli lz4 protobuf six
-          if [ -f /tmp/payload_dumper/update_metadata.proto ]; then
-            protoc --python_out=/tmp/payload_dumper -I/tmp/payload_dumper /tmp/payload_dumper/update_metadata.proto
-          fi
-          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3 /tmp/payload_dumper/payload_dumper.py --help > /dev/null
-          echo "=== PAYLOAD_DUMPER VERIFIED OK ==="
+          cat << 'EOF' > /tmp/ota_patcher.py
+          import argparse, brotli, bz2, hashlib, lzma, os, struct, sys
+          import numpy as np
+          import zstandard as zstd
 
-          echo "=== PRE-CHECKING BETA 3.5 PAYLOAD OPS (548MB) ==="
-          gdown "https://drive.google.com/file/d/1r4YPy37Jazp6AhSGGs0fA5nzk6byQWlA/view?usp=drivesdk" -O /tmp/ota_b35.zip
-          mkdir -p /tmp/b35_tmp
-          unzip -j /tmp/ota_b35.zip '*payload.bin' -d /tmp/b35_tmp
-          mv /tmp/b35_tmp/payload.bin /tmp/b35_payload.bin
-          rm -rf /tmp/b35_tmp /tmp/ota_b35.zip
-
-          python3 - << 'EOF'
-          import struct, sys
+          SUPPORTED_OPS = {0, 1, 4, 5, 6, 7, 8, 10, 14}
+          OP_NAMES = {
+              0: "REPLACE", 1: "REPLACE_BZ", 4: "SOURCE_COPY", 5: "SOURCE_BSDIFF",
+              6: "ZERO", 7: "DISCARD", 8: "REPLACE_XZ", 9: "PUFFDIFF",
+              10: "BROTLI_BSDIFF", 12: "LZ4DIFF_BSDIFF", 13: "LZ4DIFF_PUFFDIFF", 14: "ZSTD"
+          }
 
           def read_varint(buf, pos):
               res, shift = 0, 0
@@ -64,60 +54,250 @@ jobs:
               pos, n = 0, len(buf)
               while pos < n:
                   tag, pos = read_varint(buf, pos)
-                  field_num, wire_type = tag >> 3, tag & 7
-                  if wire_type == 0:
+                  fnum, wtype = tag >> 3, tag & 7
+                  if wtype == 0:
                       val, pos = read_varint(buf, pos)
-                      yield field_num, val
-                  elif wire_type == 1:
-                      pos += 8
-                  elif wire_type == 2:
-                      length, pos = read_varint(buf, pos)
-                      yield field_num, buf[pos:pos+length]
-                      pos += length
-                  elif wire_type == 5:
-                      pos += 4
+                      yield fnum, val
+                  elif wtype == 1:
+                      yield fnum, buf[pos:pos+8]; pos += 8
+                  elif wtype == 2:
+                      ln, pos = read_varint(buf, pos)
+                      yield fnum, buf[pos:pos+ln]; pos += ln
+                  elif wtype == 5:
+                      yield fnum, buf[pos:pos+4]; pos += 4
                   else:
-                      raise ValueError(f"Unknown wire type {wire_type}")
+                      raise ValueError(f"Unknown wire type {wtype}")
 
-          with open("/tmp/b35_payload.bin", "rb") as f:
-              assert f.read(4) == b"CrAU", "Not a valid payload.bin"
-              ver = struct.unpack(">Q", f.read(8))[0]
-              msize = struct.unpack(">Q", f.read(8))[0]
-              if ver > 1:
-                  f.read(4)
-              manifest = f.read(msize)
+          def parse_extent(buf):
+              sb, nb = 0, 0
+              for f, v in parse_fields(buf):
+                  if f == 1: sb = v
+                  elif f == 2: nb = v
+              return (sb, nb)
 
-          OP_NAMES = {
-              0: "REPLACE", 1: "REPLACE_BZ", 2: "MOVE", 3: "BSDIFF",
-              4: "SOURCE_COPY", 5: "SOURCE_BSDIFF", 6: "ZERO", 7: "DISCARD",
-              8: "REPLACE_XZ", 9: "PUFFDIFF", 10: "BROTLI_BSDIFF",
-              12: "LZ4DIFF_BSDIFF", 13: "LZ4DIFF_PUFFDIFF", 14: "ZSTD"
-          }
-          SUPPORTED = {0, 1, 4, 5, 6, 8}
-          parts, ops_used = [], set()
+          def parse_op(buf):
+              op = {"type": 0, "data_offset": 0, "data_length": 0, "src_extents": [], "dst_extents": []}
+              for f, v in parse_fields(buf):
+                  if f == 1: op["type"] = v
+                  elif f == 2: op["data_offset"] = v
+                  elif f == 3: op["data_length"] = v
+                  elif f == 4: op["dst_extents"].append(parse_extent(v))
+                  elif f == 6: op["src_extents"].append(parse_extent(v))
+              return op
 
-          for fnum, val in parse_fields(manifest):
-              if fnum == 13:
-                  pname = ""
-                  for pfnum, pval in parse_fields(val):
-                      if pfnum == 1:
-                          pname = pval.decode("utf-8", "replace")
-                      elif pfnum == 8:
-                          for ofnum, oval in parse_fields(pval):
-                              if ofnum == 1:
-                                  ops_used.add(oval)
-                  parts.append(pname)
+          def parse_manifest(payload_path):
+              with open(payload_path, "rb") as f:
+                  assert f.read(4) == b"CrAU", "Invalid payload.bin"
+                  ver = struct.unpack(">Q", f.read(8))[0]
+                  msize = struct.unpack(">Q", f.read(8))[0]
+                  sig_size = struct.unpack(">I", f.read(4))[0] if ver >= 2 else 0
+                  manifest = f.read(msize)
+                  data_base = f.tell() + sig_size
+              block_size = 4096
+              parts = {}
+              for fnum, val in parse_fields(manifest):
+                  if fnum == 3:
+                      block_size = val
+                  elif fnum == 13:
+                      p = {"name": "", "new_size": 0, "new_hash": b"", "ops": []}
+                      for pf, pv in parse_fields(val):
+                          if pf == 1: p["name"] = pv.decode("utf-8")
+                          elif pf == 7:
+                              for inf, inv in parse_fields(pv):
+                                  if inf == 1: p["new_size"] = inv
+                                  elif inf == 2: p["new_hash"] = inv
+                          elif pf == 8:
+                              p["ops"].append(parse_op(pv))
+                      parts[p["name"]] = p
+              return block_size, data_base, parts
 
-          print("Partitions in Beta 3.5:", ", ".join(parts))
-          print("Op types used:", ", ".join(f"{OP_NAMES.get(o, o)}({o})" for o in sorted(ops_used)))
-          unsupported = sorted(ops_used - SUPPORTED)
-          if unsupported:
-              print("UNSUPPORTED OPS FOR vm03/payload_dumper:",
-                    ", ".join(f"{OP_NAMES.get(o, o)}({o})" for o in unsupported))
-              print("Stopped BEFORE downloading 24.7GB BZL3 to save your Drive link!")
-              sys.exit(1)
-          print("=== ALL PAYLOAD OPS SUPPORTED ===")
+          def offtin(buf, off=0):
+              y = buf[off + 7] & 0x7F
+              for i in range(6, -1, -1):
+                  y = (y << 8) | buf[off + i]
+              return -y if (buf[off + 7] & 0x80) else y
+
+          def decomp_stream(alg, data):
+              if not data:
+                  return b""
+              if alg == 0: return data
+              if alg == 1: return bz2.decompress(data)
+              if alg == 2: return brotli.decompress(data)
+              raise ValueError(f"Unknown BSDF2 compression alg: {alg}")
+
+          def decode_bsdf2_streams(patch_data):
+              magic = patch_data[:8]
+              if magic == b"BSDIFF40":
+                  alg_c = alg_d = alg_e = 1
+              elif magic[:5] == b"BSDF2":
+                  alg_c, alg_d, alg_e = magic[5], magic[6], magic[7]
+              else:
+                  raise ValueError(f"Unknown patch magic: {magic!r}")
+              ctrl_len = offtin(patch_data, 8)
+              diff_len = offtin(patch_data, 16)
+              new_size = offtin(patch_data, 24)
+              c_end = 32 + ctrl_len
+              d_end = c_end + diff_len
+              ctrl = decomp_stream(alg_c, patch_data[32:c_end])
+              diff = decomp_stream(alg_d, patch_data[c_end:d_end])
+              extra = decomp_stream(alg_e, patch_data[d_end:])
+              return ctrl, diff, extra, new_size
+
+          def apply_bspatch(old_data, patch_data):
+              ctrl, diff, extra, new_size = decode_bsdf2_streams(patch_data)
+              old_arr = np.frombuffer(old_data, dtype=np.uint8)
+              diff_arr = np.frombuffer(diff, dtype=np.uint8)
+              extra_arr = np.frombuffer(extra, dtype=np.uint8)
+              out_arr = np.zeros(new_size, dtype=np.uint8)
+              old_len = len(old_arr)
+              oldpos = newpos = cpos = dpos = epos = 0
+              while newpos < new_size:
+                  add_len = offtin(ctrl, cpos)
+                  copy_len = offtin(ctrl, cpos + 8)
+                  seek_off = offtin(ctrl, cpos + 16)
+                  cpos += 24
+                  if add_len > 0:
+                      out_arr[newpos:newpos+add_len] = diff_arr[dpos:dpos+add_len]
+                      s_i = max(0, -oldpos)
+                      e_i = min(add_len, old_len - oldpos)
+                      if e_i > s_i:
+                          out_arr[newpos+s_i:newpos+e_i] += old_arr[oldpos+s_i:oldpos+e_i]
+                      dpos += add_len
+                      newpos += add_len
+                      oldpos += add_len
+                  if copy_len > 0:
+                      out_arr[newpos:newpos+copy_len] = extra_arr[epos:epos+copy_len]
+                      epos += copy_len
+                      newpos += copy_len
+                  oldpos += seek_off
+              return out_arr.tobytes()
+
+          def read_extents(f, extents, bs):
+              chunks = []
+              for sb, nb in extents:
+                  f.seek(sb * bs)
+                  ln = nb * bs
+                  b = f.read(ln)
+                  if len(b) < ln:
+                      b += b"\x00" * (ln - len(b))
+                  chunks.append(b)
+              return b"".join(chunks)
+
+          def write_extents(f, extents, data, bs):
+              pos, dlen = 0, len(data)
+              for sb, nb in extents:
+                  ln = nb * bs
+                  f.seek(sb * bs)
+                  if pos < dlen:
+                      chunk = data[pos:pos+ln]
+                      f.write(chunk)
+                      if len(chunk) < ln:
+                          f.write(b"\x00" * (ln - len(chunk)))
+                  else:
+                      f.write(b"\x00" * ln)
+                  pos += ln
+
+          def patch_partition(pf, data_base, bs, part, old_dir, out_dir):
+              name = part["name"]
+              old_path = os.path.join(old_dir, f"{name}.img")
+              out_path = os.path.join(out_dir, f"{name}.img")
+              old_f = open(old_path, "rb") if os.path.exists(old_path) else None
+              zdec = zstd.ZstdDecompressor()
+              with open(out_path, "wb") as out_f:
+                  for op in part["ops"]:
+                      t = op["type"]
+                      if t in (6, 7):
+                          for sb, nb in op["dst_extents"]:
+                              out_f.seek(sb * bs)
+                              rem = nb * bs
+                              while rem > 0:
+                                  step = min(rem, 1024 * 1024)
+                                  out_f.write(b"\x00" * step)
+                                  rem -= step
+                      elif t == 4:
+                          data = read_extents(old_f, op["src_extents"], bs)
+                          write_extents(out_f, op["dst_extents"], data, bs)
+                      else:
+                          pf.seek(data_base + op["data_offset"])
+                          raw = pf.read(op["data_length"])
+                          if t == 0:
+                              data = raw
+                          elif t == 1:
+                              data = bz2.decompress(raw)
+                          elif t == 8:
+                              data = lzma.decompress(raw)
+                          elif t == 14:
+                              data = zdec.decompress(raw)
+                          elif t in (5, 10):
+                              old_data = read_extents(old_f, op["src_extents"], bs)
+                              data = apply_bspatch(old_data, raw)
+                          else:
+                              raise ValueError(f"Unsupported op {t} in {name}")
+                          write_extents(out_f, op["dst_extents"], data, bs)
+                  if part["new_size"] > 0:
+                      out_f.truncate(part["new_size"])
+              if old_f:
+                  old_f.close()
+              if part["new_hash"]:
+                  h = hashlib.sha256()
+                  with open(out_path, "rb") as chk:
+                      for chunk in iter(lambda: chk.read(4 * 1024 * 1024), b""):
+                          h.update(chunk)
+                  if h.digest() != part["new_hash"]:
+                      raise RuntimeError(f"SHA256 MISMATCH for {name}!")
+                  print(f"  [OK] {name}.img ({part['new_size'] // (1024*1024)} MB) - SHA256 VERIFIED", flush=True)
+              else:
+                  print(f"  [OK] {name}.img patched", flush=True)
+
+          def main():
+              ap = argparse.ArgumentParser()
+              ap.add_argument("--selftest", action="store_true")
+              ap.add_argument("--old", default="")
+              ap.add_argument("--out", default="")
+              ap.add_argument("--images", default="")
+              ap.add_argument("payload")
+              args = ap.parse_args()
+
+              bs, data_base, parts = parse_manifest(args.payload)
+              ops_used = {op["type"] for p in parts.values() for op in p["ops"]}
+              unsupported = sorted(ops_used - SUPPORTED_OPS)
+              if unsupported:
+                  print("UNSUPPORTED OPS:", [OP_NAMES.get(o, o) for o in unsupported])
+                  sys.exit(1)
+
+              if args.selftest:
+                  with open(args.payload, "rb") as pf:
+                      for p in parts.values():
+                          for op in p["ops"]:
+                              if op["type"] == 10:
+                                  pf.seek(data_base + op["data_offset"])
+                                  ctrl, diff, extra, nsz = decode_bsdf2_streams(pf.read(op["data_length"]))
+                                  print(f"=== BSDF2 SELF-TEST OK (part={p['name']}, new_size={nsz}, ctrl={len(ctrl)}, diff={len(diff)}, extra={len(extra)}) ===")
+                                  return
+                  print("=== SELF-TEST OK (No BSDF2 ops found) ===")
+                  return
+
+              targets = [x.strip() for x in args.images.split(",") if x.strip()] if args.images else list(parts.keys())
+              os.makedirs(args.out, exist_ok=True)
+              with open(args.payload, "rb") as pf:
+                  for name in targets:
+                      if name not in parts:
+                          print(f"  [SKIP] {name} not in payload")
+                          continue
+                      print(f"Patching {name}...", flush=True)
+                      patch_partition(pf, data_base, bs, parts[name], args.old, args.out)
+
+          if __name__ == "__main__":
+              main()
           EOF
+
+          echo "=== PRE-TESTING BETA 3.5 BSDF2 PATCHER (548MB) ==="
+          gdown "https://drive.google.com/file/d/1r4YPy37Jazp6AhSGGs0fA5nzk6byQWlA/view?usp=drivesdk" -O /tmp/ota_b35.zip
+          mkdir -p /tmp/b35_tmp
+          unzip -j /tmp/ota_b35.zip '*payload.bin' -d /tmp/b35_tmp
+          mv /tmp/b35_tmp/payload.bin /tmp/b35_payload.bin
+          rm -rf /tmp/b35_tmp /tmp/ota_b35.zip
+          python3 /tmp/ota_patcher.py --selftest /tmp/b35_payload.bin
 
       - name: Download & Extract Base BZL3 Super Partitions
         run: |
@@ -164,8 +344,7 @@ jobs:
 
           PARTS=$(ls /tmp/work/old/*.img | xargs -n1 basename | sed 's/\.img$//' | paste -sd, -)
           echo "=== PATCHING TO ZZLC (Images: $PARTS) ==="
-          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3 /tmp/payload_dumper/payload_dumper.py \
-            --diff --old /tmp/work/old --out /tmp/work/b3 --images "$PARTS" /tmp/b3_payload.bin
+          python3 /tmp/ota_patcher.py --old /tmp/work/old --out /tmp/work/b3 --images "$PARTS" /tmp/b3_payload.bin
           mv -n /tmp/work/old/*.img /tmp/work/b3/ || true
           rm -rf /tmp/work/old /tmp/b3_payload.bin
           ls -lh /tmp/work/b3/
@@ -175,8 +354,7 @@ jobs:
         run: |
           PARTS=$(ls /tmp/work/b3/*.img | xargs -n1 basename | sed 's/\.img$//' | paste -sd, -)
           echo "=== PATCHING TO ZZLF (Images: $PARTS) ==="
-          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3 /tmp/payload_dumper/payload_dumper.py \
-            --diff --old /tmp/work/b3 --out /tmp/work/b35 --images "$PARTS" /tmp/b35_payload.bin
+          python3 /tmp/ota_patcher.py --old /tmp/work/b3 --out /tmp/work/b35 --images "$PARTS" /tmp/b35_payload.bin
           mv -n /tmp/work/b3/*.img /tmp/work/b35/ || true
           rm -rf /tmp/work/b3 /tmp/b35_payload.bin
           ls -lh /tmp/work/b35/
