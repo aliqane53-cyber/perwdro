@@ -7,10 +7,14 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - name: Check Samsung Version XML
+      - name: Test & Inspect Beta 3 OTA (BZL3 to ZZLC)
         run: |
-          echo "=== EUX ==="
-          curl -sL -A "SAMSUNG-Android" "https://fota-cloud-dn.ospserver.net/firmware/EUX/SM-S948B/version.xml"
-          echo ""
-          echo "=== INS ==="
-          curl -sL -A "SAMSUNG-Android" "https://fota-cloud-dn.ospserver.net/firmware/INS/SM-S948B/version.xml"
+          pip install -q gdown
+          echo "=== DOWNLOADING BETA 3 FROM GDRIVE ==="
+          gdown "17TZb8-A1bV_XImzrKs8ENxcedTv3Fg6Z" -O /tmp/ota_b3.zip
+          ls -lh /tmp/ota_b3.zip
+          file /tmp/ota_b3.zip
+          echo "=== OTA CONTENTS ==="
+          unzip -l /tmp/ota_b3.zip | head -n 40 || true
+          echo "=== OTA METADATA ==="
+          unzip -p /tmp/ota_b3.zip META-INF/com/android/metadata 2>/dev/null || true
