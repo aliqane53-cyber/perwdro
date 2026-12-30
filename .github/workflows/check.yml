@@ -7,14 +7,8 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - name: Test & Inspect Beta 3 OTA (BZL3 to ZZLC)
+      - name: Check Base Firmware Download Method
         run: |
-          pip install -q gdown
-          echo "=== DOWNLOADING BETA 3 FROM GDRIVE ==="
-          gdown "17TZb8-A1bV_XImzrKs8ENxcedTv3Fg6Z" -O /tmp/ota_b3.zip
-          ls -lh /tmp/ota_b3.zip
-          file /tmp/ota_b3.zip
-          echo "=== OTA CONTENTS ==="
-          unzip -l /tmp/ota_b3.zip | head -n 40 || true
-          echo "=== OTA METADATA ==="
-          unzip -p /tmp/ota_b3.zip META-INF/com/android/metadata 2>/dev/null || true
+          echo "=== CHECKING BIFROST CLI RELEASE ==="
+          curl -s https://api.github.com/repos/zacharee/SamloaderKotlin/releases/latest \
+            | grep -o '"browser_download_url": "[^"]*linux[^"]*"' | head -n 10 || true
