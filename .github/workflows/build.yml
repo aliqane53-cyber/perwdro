@@ -13,21 +13,28 @@ jobs:
           sudo docker image prune --all --force || true
           df -h
 
-      - name: Install Dependencies
+      - name: Install & Verify Tools (Before Download)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq lz4 android-sdk-libsparse-utils p7zip-full unzip git python3-pip
-          pip install -q gdown protobuf six bsdiff4
+          sudo apt-get install -y -qq lz4 android-sdk-libsparse-utils p7zip-full unzip git python3-pip g++ zlib1g-dev
+          pip install -q gdown protobuf six bsdiff4 zstandard brotli
           git clone --depth 1 https://github.com/vm03/payload_dumper.git /tmp/payload_dumper
-          curl -sL "https://github.com/LonelyFool/lpunpack_and_lpmake/releases/download/v1.0/lpunpack" -o /tmp/lpunpack || true
-          chmod +x /tmp/lpunpack || true
+          git clone --depth 1 https://github.com/LonelyFool/lpunpack_and_lpmake.git /tmp/lptools
+          cd /tmp/lptools && ./make.sh
+          cp /tmp/lptools/bin/lpunpack /tmp/lpunpack
+          chmod +x /tmp/lpunpack
+          # Verify both tools BEFORE downloading 24.7GB
+          /tmp/lpunpack --help > /dev/null 2>&1 || true
+          test -x /tmp/lpunpack
+          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3 /tmp/payload_dumper/payload_dumper.py --help > /dev/null
+          echo "=== ALL TOOLS VERIFIED OK ==="
 
       - name: Download & Extract Base BZL3 Super Partitions
         run: |
           mkdir -p /tmp/work/old /tmp/work/b3 /tmp/work/b35
           echo "=== 1. DOWNLOADING BASE BZL3 (24.7GB) ==="
-          gdown "1p9bBJVa1yUHdEywmo366BArW2AKLYpdk" -O /tmp/bzl3.zip
-          
+          gdown "1cCeK4Ofi7dz6CHtlJMygjW4YXW9HtDxy" -O /tmp/bzl3.zip
+
           echo "=== 2. EXTRACTING AP TAR ==="
           AP_FILE=$(unzip -Z1 /tmp/bzl3.zip | grep -E "^AP_.*\.tar\.md5$" | head -n 1)
           echo "Found AP: $AP_FILE"
@@ -44,13 +51,14 @@ jobs:
           echo "=== 4. UNPACKING SUPER.IMG ==="
           simg2img /tmp/super_sparse.img /tmp/super.img || mv /tmp/super_sparse.img /tmp/super.img
           rm -f /tmp/super_sparse.img
-          python3 -m pip install -q lpunpack || true
-          if [ -s /tmp/lpunpack ]; then
-            /tmp/lpunpack /tmp/super.img /tmp/work/old/
-          else
-            lpunpack /tmp/super.img /tmp/work/old/
-          fi
+          /tmp/lpunpack /tmp/super.img /tmp/work/old/
           rm -f /tmp/super.img
+
+          # Strip _a suffix and remove empty _b partitions
+          for f in /tmp/work/old/*_a.img; do
+            [ -e "$f" ] && mv "$f" "${f%_a.img}.img"
+          done
+          rm -f /tmp/work/old/*_b.img
           ls -lh /tmp/work/old/
           df -h
 
@@ -61,8 +69,10 @@ jobs:
           unzip -j /tmp/ota_b3.zip payload.bin -d /tmp/
           rm -f /tmp/ota_b3.zip
 
-          echo "=== PATCHING TO ZZLC ==="
-          python3 /tmp/payload_dumper/payload_dumper.py --diff --old /tmp/work/old --out /tmp/work/b3 /tmp/payload.bin
+          PARTS=$(ls /tmp/work/old/*.img | xargs -n1 basename | sed 's/\.img$//' | paste -sd, -)
+          echo "=== PATCHING TO ZZLC (Images: $PARTS) ==="
+          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3 /tmp/payload_dumper/payload_dumper.py \
+            --diff --old /tmp/work/old --out /tmp/work/b3 --images "$PARTS" /tmp/payload.bin
           rm -rf /tmp/work/old /tmp/payload.bin
           ls -lh /tmp/work/b3/
           df -h
@@ -74,8 +84,10 @@ jobs:
           unzip -j /tmp/ota_b35.zip payload.bin -d /tmp/
           rm -f /tmp/ota_b35.zip
 
-          echo "=== PATCHING TO ZZLF ==="
-          python3 /tmp/payload_dumper/payload_dumper.py --diff --old /tmp/work/b3 --out /tmp/work/b35 /tmp/payload.bin
+          PARTS=$(ls /tmp/work/b3/*.img | xargs -n1 basename | sed 's/\.img$//' | paste -sd, -)
+          echo "=== PATCHING TO ZZLF (Images: $PARTS) ==="
+          PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3 /tmp/payload_dumper/payload_dumper.py \
+            --diff --old /tmp/work/b3 --out /tmp/work/b35 --images "$PARTS" /tmp/payload.bin
           rm -rf /tmp/work/b3 /tmp/payload.bin
           ls -lh /tmp/work/b35/
           df -h
