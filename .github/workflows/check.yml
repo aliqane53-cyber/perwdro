@@ -11,7 +11,7 @@ jobs:
         run: |
           pip install -q gdown
           echo "=== DOWNLOADING FROM GDRIVE ==="
-          gdown "1Dco7n4ZIaWpZlvQb2knOROOZPpYE09w0" -O /tmp/ota.zip
+          gdown "1L8BNUHLMw3nFpbCzEgmcU3DV1BJB02eh" -O /tmp/ota.zip
           ls -lh /tmp/ota.zip
           file /tmp/ota.zip
           echo "=== OTA CONTENTS ==="
