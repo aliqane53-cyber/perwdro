@@ -11,7 +11,7 @@ jobs:
         run: |
           pip install -q gdown
           echo "=== DOWNLOADING FROM GDRIVE ==="
-          gdown --fuzzy "https://drive.google.com/file/d/1Dco7n4ZIaWpZlvQb2knOROOZPpYE09w0/view" -O /tmp/ota.zip
+          gdown "1Dco7n4ZIaWpZlvQb2knOROOZPpYE09w0" -O /tmp/ota.zip
           ls -lh /tmp/ota.zip
           file /tmp/ota.zip
           echo "=== OTA CONTENTS ==="
