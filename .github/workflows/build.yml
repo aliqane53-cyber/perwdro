@@ -1,0 +1,82 @@
+name: Build One UI 9.5 (ZZLF)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  extract-and-patch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          sudo docker image prune --all --force || true
+          df -h
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lz4 android-sdk-libsparse-utils p7zip-full unzip git python3-pip
+          pip install -q gdown protobuf six bsdiff4
+          git clone --depth 1 https://github.com/vm03/payload_dumper.git /tmp/payload_dumper
+          # Download lpunpack
+          curl -sL "https://github.com/LonelyFool/lpunpack_and_lpmake/releases/download/v1.0/lpunpack" -o /tmp/lpunpack || true
+          chmod +x /tmp/lpunpack || true
+
+      - name: Download & Extract Base BZL3 Super Partitions
+        run: |
+          mkdir -p /tmp/work/old /tmp/work/b3 /tmp/work/b35
+          echo "=== 1. DOWNLOADING BASE BZL3 (24.7GB) ==="
+          gdown "1p9bBJVa1yUHdEywmo366BArW2AKLYpdk" -O /tmp/bzl3.zip
+          
+          echo "=== 2. EXTRACTING AP TAR ==="
+          AP_FILE=$(unzip -Z1 /tmp/bzl3.zip | grep -E "^AP_.*\.tar\.md5$" | head -n 1)
+          echo "Found AP: $AP_FILE"
+          unzip -j /tmp/bzl3.zip "$AP_FILE" -d /tmp/
+          rm -f /tmp/bzl3.zip
+          df -h
+
+          echo "=== 3. EXTRACTING SUPER.IMG.LZ4 ==="
+          tar -xf "/tmp/$(basename "$AP_FILE")" super.img.lz4 -C /tmp/
+          rm -f "/tmp/$(basename "$AP_FILE")"
+          lz4 -d /tmp/super.img.lz4 /tmp/super_sparse.img
+          rm -f /tmp/super.img.lz4
+
+          echo "=== 4. UNPACKING SUPER.IMG ==="
+          simg2img /tmp/super_sparse.img /tmp/super.img || mv /tmp/super_sparse.img /tmp/super.img
+          rm -f /tmp/super_sparse.img
+          python3 -m pip install -q lpunpack || true
+          if [ -s /tmp/lpunpack ]; then
+            /tmp/lpunpack /tmp/super.img /tmp/work/old/
+          else
+            lpunpack /tmp/super.img /tmp/work/old/
+          fi
+          rm -f /tmp/super.img
+          ls -lh /tmp/work/old/
+          df -h
+
+      - name: Apply Beta 3 Delta OTA (BZL3 -> ZZLC)
+        run: |
+          echo "=== DOWNLOADING BETA 3 OTA ==="
+          gdown "17TZb8-A1bV_XImzrKs8ENxcedTv3Fg6Z" -O /tmp/ota_b3.zip
+          unzip -j /tmp/ota_b3.zip payload.bin -d /tmp/
+          rm -f /tmp/ota_b3.zip
+
+          echo "=== PATCHING TO ZZLC ==="
+          python3 /tmp/payload_dumper/payload_dumper.py --diff --old /tmp/work/old --out /tmp/work/b3 /tmp/payload.bin
+          rm -rf /tmp/work/old /tmp/payload.bin
+          ls -lh /tmp/work/b3/
+          df -h
+
+      - name: Apply Beta 3.5 Delta OTA (ZZLC -> ZZLF)
+        run: |
+          echo "=== DOWNLOADING BETA 3.5 OTA ==="
+          gdown "1L8BNUHLMw3nFpbCzEgmcU3DV1BJB02eh" -O /tmp/ota_b35.zip
+          unzip -j /tmp/ota_b35.zip payload.bin -d /tmp/
+          rm -f /tmp/ota_b35.zip
+
+          echo "=== PATCHING TO ZZLF ==="
+          python3 /tmp/payload_dumper/payload_dumper.py --diff --old /tmp/work/b3 --out /tmp/work/b35 /tmp/payload.bin
+          rm -rf /tmp/work/b3 /tmp/payload.bin
+          ls -lh /tmp/work/b35/
+          df -h
