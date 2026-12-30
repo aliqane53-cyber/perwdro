@@ -7,8 +7,10 @@ jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - name: List Bifrost Release Assets
+      - name: Test Base Firmware GDrive Link (BZL3)
         run: |
-          echo "=== BIFROST ASSETS ==="
-          curl -s https://api.github.com/repos/zacharee/SamloaderKotlin/releases/latest \
-            | grep -o '"browser_download_url": "[^"]*"' || true
+          pip install -q gdown
+          echo "=== TESTING BZL3 DOWNLOAD (15s SAMPLE) ==="
+          timeout 15 gdown "1p9bBJVa1yUHdEywmo366BArW2AKLYpdk" -O /tmp/base_test.zip || true
+          ls -lh /tmp/base_test.zip 2>/dev/null || echo "NO FILE DOWNLOADED"
+          rm -f /tmp/base_test.zip
