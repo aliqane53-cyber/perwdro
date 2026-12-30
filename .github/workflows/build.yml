@@ -13,30 +13,117 @@ jobs:
           sudo docker image prune --all --force || true
           df -h
 
-      - name: Install & Verify Tools (Before Download)
+      - name: Install, Verify Tools & Pre-Check OTA (Before 24.7GB Download)
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq lz4 android-sdk-libsparse-utils p7zip-full unzip git python3-pip g++ zlib1g-dev
+          sudo apt-get install -y -qq lz4 android-sdk-libsparse-utils p7zip-full unzip git python3-pip g++ zlib1g-dev clang protobuf-compiler
           pip install -q gdown protobuf six bsdiff4 zstandard brotli
-          git clone --depth 1 https://github.com/vm03/payload_dumper.git /tmp/payload_dumper
+
+          echo "=== BUILDING LPUNPACK ==="
           git clone --depth 1 https://github.com/LonelyFool/lpunpack_and_lpmake.git /tmp/lptools
-          cd /tmp/lptools && ./make.sh
-          cp /tmp/lptools/bin/lpunpack /tmp/lpunpack
+          sed -i 's/-std=c++17/-std=c++17 -include algorithm -include cstdint -include limits -include cstring -include memory/g' /tmp/lptools/make.sh
+          (cd /tmp/lptools && ./make.sh)
+          LP_BIN=$(find /tmp/lptools -type f -name lpunpack -executable | head -n 1)
+          test -n "$LP_BIN"
+          cp "$LP_BIN" /tmp/lpunpack
           chmod +x /tmp/lpunpack
-          # Verify both tools BEFORE downloading 24.7GB
-          /tmp/lpunpack --help > /dev/null 2>&1 || true
-          test -x /tmp/lpunpack
+          echo "=== LPUNPACK VERIFIED OK ==="
+
+          echo "=== SETTING UP PAYLOAD_DUMPER ==="
+          git clone --depth 1 https://github.com/vm03/payload_dumper.git /tmp/payload_dumper
+          if [ -f /tmp/payload_dumper/update_metadata.proto ]; then
+            protoc --python_out=/tmp/payload_dumper -I/tmp/payload_dumper /tmp/payload_dumper/update_metadata.proto
+          fi
           PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3 /tmp/payload_dumper/payload_dumper.py --help > /dev/null
-          echo "=== ALL TOOLS VERIFIED OK ==="
+          echo "=== PAYLOAD_DUMPER VERIFIED OK ==="
+
+          echo "=== PRE-CHECKING BETA 3.5 PAYLOAD OPS (548MB) ==="
+          gdown "1L8BNUHLMw3nFpbCzEgmcU3DV1BJB02eh" -O /tmp/ota_b35.zip
+          mkdir -p /tmp/b35_tmp
+          unzip -j /tmp/ota_b35.zip '*payload.bin' -d /tmp/b35_tmp
+          mv /tmp/b35_tmp/payload.bin /tmp/b35_payload.bin
+          rm -rf /tmp/b35_tmp /tmp/ota_b35.zip
+
+          python3 - << 'EOF'
+          import struct, sys
+
+          def read_varint(buf, pos):
+              res, shift = 0, 0
+              while True:
+                  b = buf[pos]; pos += 1
+                  res |= (b & 0x7f) << shift
+                  if not (b & 0x80):
+                      return res, pos
+                  shift += 7
+
+          def parse_fields(buf):
+              pos, n = 0, len(buf)
+              while pos < n:
+                  tag, pos = read_varint(buf, pos)
+                  field_num, wire_type = tag >> 3, tag & 7
+                  if wire_type == 0:
+                      val, pos = read_varint(buf, pos)
+                      yield field_num, val
+                  elif wire_type == 1:
+                      pos += 8
+                  elif wire_type == 2:
+                      length, pos = read_varint(buf, pos)
+                      yield field_num, buf[pos:pos+length]
+                      pos += length
+                  elif wire_type == 5:
+                      pos += 4
+                  else:
+                      raise ValueError(f"Unknown wire type {wire_type}")
+
+          with open("/tmp/b35_payload.bin", "rb") as f:
+              assert f.read(4) == b"CrAU", "Not a valid payload.bin"
+              ver = struct.unpack(">Q", f.read(8))[0]
+              msize = struct.unpack(">Q", f.read(8))[0]
+              if ver > 1:
+                  f.read(4)
+              manifest = f.read(msize)
+
+          OP_NAMES = {
+              0: "REPLACE", 1: "REPLACE_BZ", 2: "MOVE", 3: "BSDIFF",
+              4: "SOURCE_COPY", 5: "SOURCE_BSDIFF", 6: "ZERO", 7: "DISCARD",
+              8: "REPLACE_XZ", 9: "PUFFDIFF", 10: "BROTLI_BSDIFF",
+              12: "LZ4DIFF_BSDIFF", 13: "LZ4DIFF_PUFFDIFF", 14: "ZSTD"
+          }
+          SUPPORTED = {0, 1, 4, 5, 6, 8}
+          parts, ops_used = [], set()
+
+          for fnum, val in parse_fields(manifest):
+              if fnum == 13:
+                  pname = ""
+                  for pfnum, pval in parse_fields(val):
+                      if pfnum == 1:
+                          pname = pval.decode("utf-8", "replace")
+                      elif pfnum == 8:
+                          for ofnum, oval in parse_fields(pval):
+                              if ofnum == 1:
+                                  ops_used.add(oval)
+                  parts.append(pname)
+
+          print("Partitions in Beta 3.5:", ", ".join(parts))
+          print("Op types used:", ", ".join(f"{OP_NAMES.get(o, o)}({o})" for o in sorted(ops_used)))
+          unsupported = sorted(ops_used - SUPPORTED)
+          if unsupported:
+              print("UNSUPPORTED OPS FOR vm03/payload_dumper:",
+                    ", ".join(f"{OP_NAMES.get(o, o)}({o})" for o in unsupported))
+              print("Stopped BEFORE downloading 24.7GB BZL3 to save your Drive link!")
+              sys.exit(1)
+          print("=== ALL PAYLOAD OPS SUPPORTED ===")
+          EOF
 
       - name: Download & Extract Base BZL3 Super Partitions
         run: |
           mkdir -p /tmp/work/old /tmp/work/b3 /tmp/work/b35
           echo "=== 1. DOWNLOADING BASE BZL3 (24.7GB) ==="
-          gdown "1cCeK4Ofi7dz6CHtlJMygjW4YXW9HtDxy" -O /tmp/bzl3.zip
+          gdown "12EqmqigLvyKHxPg2n6MP9OOalJ4Qz8-_" -O /tmp/bzl3.zip
 
           echo "=== 2. EXTRACTING AP TAR ==="
-          AP_FILE=$(unzip -Z1 /tmp/bzl3.zip | grep -E "^AP_.*\.tar\.md5$" | head -n 1)
+          AP_FILE=$(unzip -Z1 /tmp/bzl3.zip | grep -E "(^|/)AP_.*\.tar\.md5$" | head -n 1)
+          test -n "$AP_FILE"
           echo "Found AP: $AP_FILE"
           unzip -j /tmp/bzl3.zip "$AP_FILE" -d /tmp/
           rm -f /tmp/bzl3.zip
@@ -54,11 +141,11 @@ jobs:
           /tmp/lpunpack /tmp/super.img /tmp/work/old/
           rm -f /tmp/super.img
 
-          # Strip _a suffix and remove empty _b partitions
           for f in /tmp/work/old/*_a.img; do
             [ -e "$f" ] && mv "$f" "${f%_a.img}.img"
           done
           rm -f /tmp/work/old/*_b.img
+          find /tmp/work/old -maxdepth 1 -type f -size 0 -delete
           ls -lh /tmp/work/old/
           df -h
 
@@ -66,28 +153,27 @@ jobs:
         run: |
           echo "=== DOWNLOADING BETA 3 OTA ==="
           gdown "17TZb8-A1bV_XImzrKs8ENxcedTv3Fg6Z" -O /tmp/ota_b3.zip
-          unzip -j /tmp/ota_b3.zip payload.bin -d /tmp/
-          rm -f /tmp/ota_b3.zip
+          mkdir -p /tmp/b3_tmp
+          unzip -j /tmp/ota_b3.zip '*payload.bin' -d /tmp/b3_tmp
+          mv /tmp/b3_tmp/payload.bin /tmp/b3_payload.bin
+          rm -rf /tmp/b3_tmp /tmp/ota_b3.zip
 
           PARTS=$(ls /tmp/work/old/*.img | xargs -n1 basename | sed 's/\.img$//' | paste -sd, -)
           echo "=== PATCHING TO ZZLC (Images: $PARTS) ==="
           PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3 /tmp/payload_dumper/payload_dumper.py \
-            --diff --old /tmp/work/old --out /tmp/work/b3 --images "$PARTS" /tmp/payload.bin
-          rm -rf /tmp/work/old /tmp/payload.bin
+            --diff --old /tmp/work/old --out /tmp/work/b3 --images "$PARTS" /tmp/b3_payload.bin
+          mv -n /tmp/work/old/*.img /tmp/work/b3/ || true
+          rm -rf /tmp/work/old /tmp/b3_payload.bin
           ls -lh /tmp/work/b3/
           df -h
 
       - name: Apply Beta 3.5 Delta OTA (ZZLC -> ZZLF)
         run: |
-          echo "=== DOWNLOADING BETA 3.5 OTA ==="
-          gdown "1L8BNUHLMw3nFpbCzEgmcU3DV1BJB02eh" -O /tmp/ota_b35.zip
-          unzip -j /tmp/ota_b35.zip payload.bin -d /tmp/
-          rm -f /tmp/ota_b35.zip
-
           PARTS=$(ls /tmp/work/b3/*.img | xargs -n1 basename | sed 's/\.img$//' | paste -sd, -)
           echo "=== PATCHING TO ZZLF (Images: $PARTS) ==="
           PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION=python python3 /tmp/payload_dumper/payload_dumper.py \
-            --diff --old /tmp/work/b3 --out /tmp/work/b35 --images "$PARTS" /tmp/payload.bin
-          rm -rf /tmp/work/b3 /tmp/payload.bin
+            --diff --old /tmp/work/b3 --out /tmp/work/b35 --images "$PARTS" /tmp/b35_payload.bin
+          mv -n /tmp/work/b3/*.img /tmp/work/b35/ || true
+          rm -rf /tmp/work/b3 /tmp/b35_payload.bin
           ls -lh /tmp/work/b35/
           df -h
